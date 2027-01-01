@@ -213,6 +213,17 @@ class Bot {
 
   /* ---------------- 主更新 ---------------- */
   update(dt, game) {
+    // 联机代理：位置由房主快照驱动，不跑 AI
+    if (this.proxy) {
+      if (this.netPos && !this.dead) {
+        const k = Math.min(1, dt * 14);
+        this.pos.x += (this.netPos.x - this.pos.x) * k;
+        this.pos.z += (this.netPos.z - this.pos.z) * k;
+        this.mesh.position.set(this.pos.x, this.pos.y, this.pos.z);
+        this.mesh.rotation.y = this.yaw;
+      }
+    }
+
     if (this.dead) {
       this.deadT += dt;
       const t = Math.min(1, this.deadT / 0.5);
@@ -222,19 +233,36 @@ class Bot {
       if (this.deadT > 30) this.mesh.visible = false;
       return;
     }
+    if (this.proxy) return;
 
-    const player = game.player;
-    const dx = player.pos.x - this.pos.x;
-    const dz = player.pos.z - this.pos.z;
-    const dist = Math.hypot(dx, dz);
-
-    // 视觉检测（节流；开局 6 秒内视野缩短，给玩家落地喘息）
+    // 目标：单人时只有自己，联机时包含队友，取最近的可见目标
     this.losTimer -= dt;
     if (this.losTimer <= 0) {
       this.losTimer = 0.3;
       const viewRange = game.raidAge < 6 ? 18 : 50;
-      this.canSee = !game.playerDead && dist < viewRange && this.checkLOS(game.playerEyePos(), dist);
+      const list = game.targetsFor ? game.targetsFor() : [{
+        id: 'self', pos: game.player.pos, eye: game.playerEyePos(), dead: !!game.playerDead
+      }];
+      let best = null;
+      let bestD = 1e9;
+      for (const tg of list) {
+        if (tg.dead) continue;
+        const d = Math.hypot(tg.pos.x - this.pos.x, tg.pos.z - this.pos.z);
+        if (d > viewRange) continue;
+        if (!this.checkLOS(tg.eye, d)) continue;
+        if (d < bestD) { bestD = d; best = tg; }
+      }
+      this.canSee = !!best;
+      if (best) this.target = best;
     }
+
+    const target = this.target || {
+      id: 'self', pos: game.player.pos, eye: game.playerEyePos(), dead: !!game.playerDead
+    };
+    this.target = target;
+    const dx = target.pos.x - this.pos.x;
+    const dz = target.pos.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
 
     if (this.canSee) {
       this.lastSeen = game.elapsed;

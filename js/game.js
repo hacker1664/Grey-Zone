@@ -149,6 +149,23 @@ const Game = {
   playerEyePos() {
     return _eyeVec.set(player.pos.x, player.pos.y + player.eye, player.pos.z);
   },
+  /** 人机可选目标：联机时包含队友 */
+  targetsFor() {
+    const list = [];
+    if (!dead) list.push({ id: 'self', pos: player.pos, eye: this.playerEyePos(), dead: false });
+    if (Net.enabled && Net.connected) {
+      for (const rec of Net.players.values()) {
+        if (!rec.inRaid || rec.dead) continue;
+        list.push({
+          id: rec.id,
+          pos: rec.pos,
+          eye: new THREE.Vector3(rec.pos.x, rec.pos.y + 1.6, rec.pos.z),
+          dead: false
+        });
+      }
+    }
+    return list;
+  },
   botShoot(bot) { botShoot(bot); }
 };
 
@@ -175,6 +192,7 @@ function init() {
 
   world = buildWorld(scene);
   world.smokeZones = [];
+  initNet();
 
   player = {
     pos: world.playerSpawn.clone(),
@@ -230,7 +248,8 @@ function cacheUI() {
     'screen-login', 'login-user', 'login-pass', 'login-msg', 'btn-login', 'btn-register',
     'user-name', 'btn-logout',
     'screen-admin', 'admin-list', 'admin-msg', 'admin-new-user', 'admin-new-pass',
-    'admin-foot', 'btn-admin', 'btn-admin-close', 'btn-admin-create'
+    'admin-foot', 'btn-admin', 'btn-admin-close', 'btn-admin-create',
+    'net-status', 'squad'
   ].forEach((id) => { UI[id] = document.getElementById(id); });
 }
 
@@ -600,6 +619,10 @@ function enterAccount(name, tip) {
   const admin = isAdmin();
   UI['btn-admin'].classList.toggle('hidden', !admin);
   setText(UI['user-name'], admin ? name + ' · 管理员' : name);
+  if (Net.enabled) {
+    Net.name = name;
+    if (Net.connected) Net.send({ t: 'join', name });
+  }
   renderBase();
   showBase();
   if (tip) toastBase(tip);
@@ -1195,6 +1218,79 @@ function updateGadgets(dt) {
 }
 
 /* =====================================================================
+ * 联机
+ * ===================================================================== */
+function initNet() {
+  if (!Net.enabled) { updateNetUI(); return; }
+
+  // 房主：别人打中人机的伤害在这里结算
+  Net.onDmg = (m) => {
+    if (!Net.host) return;
+    const b = bots.find((x) => x.netId === m.bot);
+    if (!b || b.dead) return;
+    const killed = b.takeDamage(Math.max(1, Math.min(400, Number(m.dmg) || 0)));
+    if (killed) {
+      raid.kills++;
+      SFX.kill();
+      toast('队友击杀 <b>' + b.name + '</b>', '#ffb347');
+      dropLoot(b);
+    }
+  };
+  // 非房主：收到房主掉落的人机箱
+  Net.onCrate = (m) => {
+    world.spawnCrate(m.x, m.z, m.tier || 1);
+  };
+  // 被远程房间里的人机打中
+  Net.onBotHit = (m) => {
+    if (state !== 'raid' || dead) return;
+    damagePlayer(Math.max(1, Math.min(40, Number(m.dmg) || 5)));
+  };
+  Net.onProxyBot = (b) => { bots.push(b); };
+  Net.onProxyRemove = (b) => {
+    const i = bots.indexOf(b);
+    if (i >= 0) bots.splice(i, 1);
+  };
+  Net.onStatus = () => {
+    updateNetUI();
+    renderSquad();
+  };
+
+  Net.init(scene, world);
+  updateNetUI();
+}
+
+function updateNetUI() {
+  const box = UI['net-status'];
+  if (!box) return;
+  if (!Net.enabled) {
+    box.textContent = '单机模式';
+    box.className = 'net-status off';
+  } else if (!Net.connected || !Net.joined) {
+    box.textContent = '联机：连接中…';
+    box.className = 'net-status off';
+  } else {
+    box.textContent = '联机 ' + (Net.players.size + 1) + ' 人 · ' + (Net.host ? '房主' : '队员');
+    box.className = 'net-status on';
+  }
+}
+
+let squadT = 0;
+function renderSquad() {
+  const box = UI['squad'];
+  if (!box) return;
+  if (!Net.enabled) { box.classList.add('hidden'); return; }
+  const rows = [];
+  for (const rec of Net.players.values()) {
+    if (!rec.inRaid) continue;
+    const nm = String(rec.name).replace(/[<>&]/g, '');
+    rows.push('<div class="row"><i class="dot"></i><span class="nm">' + nm + '</span>' +
+      '<span class="mono">' + (rec.dead ? '阵亡' : Math.max(0, rec.hp | 0) + ' HP') + '</span></div>');
+  }
+  box.classList.toggle('hidden', rows.length === 0);
+  box.innerHTML = rows.join('');
+}
+
+/* =====================================================================
  * 开始 / 结束行动
  * ===================================================================== */
 /** 击杀掉落：在人机尸体旁生成一个物资箱 */
@@ -1206,7 +1302,10 @@ function dropLoot(bot) {
   const blocked = world.colliders.some((c) => c.maxY > 1 &&
     x > c.minX - 0.55 && x < c.maxX + 0.55 && z > c.minZ - 0.5 && z < c.maxZ + 0.5);
   if (blocked) { x = bot.pos.x; z = bot.pos.z; }
-  world.spawnCrate(x, z, tier);
+  const crate = world.spawnCrate(x, z, tier);
+  if (Net.enabled && Net.connected) {
+    Net.send({ t: 'crate', x: +crate.pos.x.toFixed(2), z: +crate.pos.z.toFixed(2), tier });
+  }
   toast((tier === 2 ? '军用物资箱' : '物资箱') + ' <span class="val">已掉落</span>', '#7de3c0');
 }
 
@@ -1267,6 +1366,8 @@ function startRaid() {
 
   resetBots();
   clearFx();
+  if (Net.enabled) Net.setRaid(true);
+  renderSquad();
 
   gunGroup.visible = true;
   camera.fov = wdef.hipFov;
@@ -1299,9 +1400,15 @@ function startRaid() {
 function resetBots() {
   for (const b of bots) b.removeFromScene();
   bots = [];
+  // 联机非房主：人机由房主模拟，这边只收快照渲染代理
+  if (Net.enabled && Net.connected && Net.joined && !Net.host) {
+    Net.clearProxies();
+    return;
+  }
   for (const sp of world.botSpawns) {
     const b = new Bot(world, [sp[0] + rand(-1.2, 1.2), sp[1] + rand(-1.2, 1.2)]);
     b.addTo(scene);
+    b.netId = bots.length;
     bots.push(b);
   }
 }
@@ -1310,6 +1417,7 @@ function endRaid(success, reason) {
   if (raid.ended) return;
   raid.ended = true;
   state = 'result';
+  if (Net.enabled) Net.setRaid(false);
   closeMap();
   paused = false;
   mouse.left = mouse.right = false;
@@ -1417,6 +1525,9 @@ function animate() {
   } else {
     updateMenuCamera(dt);
   }
+  if (Net.enabled) Net.update(dt);
+  squadT -= dt;
+  if (squadT <= 0) { squadT = 0.4; renderSquad(); }
   updateSun();
   renderer.render(scene, camera);
 }
@@ -1651,6 +1762,7 @@ function fire() {
   const solids = targets.concat(world.solids);
   const pellets = wdef.pellets || 1;
   const muzzlePos = muzzleAnchor.getWorldPosition(new THREE.Vector3());
+  let lastEnd = null;
 
   for (let p = 0; p < pellets; p++) {
     const d = dir.clone();
@@ -1669,11 +1781,22 @@ function fire() {
       shotEnd.copy(h.point);
       if (bot) {
         if (bot.dead) continue;
-        const dmg = (h.object.userData.head ? wdef.damageHead : wdef.damageBody) * rand(0.92, 1.08);
+        const head = !!h.object.userData.head;
+        const dmg = (head ? wdef.damageHead : wdef.damageBody) * rand(0.92, 1.08);
+        // 联机非房主：伤害交给房主结算（本地只做即时反馈）
+        if (Net.enabled && Net.connected && !Net.host && bot.proxy) {
+          bot.hp -= dmg;
+          if (bot.hp <= 0) { bot.dead = true; bot.deadT = 0; }
+          Net.send({ t: 'dmg', bot: bot.netId, dmg: Math.round(dmg), head });
+          spawnSpark(h.point, 0xff2f28, 0.3);
+          hitmarkerShow();
+          if (head) SFX.headshot(); else SFX.hit();
+          break;
+        }
         const killed = bot.takeDamage(dmg);
         spawnSpark(h.point, 0xff2f28, 0.3);
         hitmarkerShow();
-        if (h.object.userData.head) SFX.headshot(); else SFX.hit();
+        if (head) SFX.headshot(); else SFX.hit();
         if (killed) {
           raid.kills++;
           SFX.kill();
@@ -1687,6 +1810,16 @@ function fire() {
       }
     }
     spawnTracer(muzzlePos, shotEnd, 0xffe3a8, 0.07);
+    lastEnd = shotEnd;
+  }
+
+  // 把枪线同步给队友（只做视觉）
+  if (lastEnd && Net.enabled && Net.connected) {
+    Net.send({
+      t: 'shot',
+      o: [+muzzlePos.x.toFixed(2), +muzzlePos.y.toFixed(2), +muzzlePos.z.toFixed(2)],
+      e: [+lastEnd.x.toFixed(2), +lastEnd.y.toFixed(2), +lastEnd.z.toFixed(2)]
+    });
   }
 
   // 枪声惊动附近人机
@@ -1730,16 +1863,19 @@ function switchWeapon(id) {
 function botShoot(bot) {
   if (dead || state !== 'raid') return;
   const origin = bot.muzzleWorld(new THREE.Vector3());
-  const target = Game.playerEyePos().clone();
-  const dist = bot.pos.distanceTo(player.pos);
+  const target = bot.target || { id: 'self', pos: player.pos, eye: Game.playerEyePos() };
+  const tEye = target.eye || new THREE.Vector3(target.pos.x, target.pos.y + 1.6, target.pos.z);
+  const dist = Math.hypot(target.pos.x - bot.pos.x, target.pos.z - bot.pos.z);
 
   let chance = clamp(0.40 - dist * 0.0085, 0.04, 0.34);
-  const mv = Math.hypot(player.vel.x, player.vel.z);
-  if (mv > 4) chance *= 0.7;
-  if (!player.grounded) chance *= 0.8;
+  if (target.id === 'self') {
+    const mv = Math.hypot(player.vel.x, player.vel.z);
+    if (mv > 4) chance *= 0.7;
+    if (!player.grounded) chance *= 0.8;
+  }
 
   const hit = Math.random() < chance;
-  const end = target.clone();
+  const end = tEye.clone();
   if (!hit) {
     end.x += rand(-1.8, 1.8);
     end.y += rand(-1.2, 1.5);
@@ -1749,7 +1885,13 @@ function botShoot(bot) {
   spawnTracer(origin, end, 0xff8a4a, 0.07);
   SFX.botShot(dist);
 
-  if (hit) damagePlayer(rand(5, 9));
+  if (hit) {
+    if (target.id === 'self') {
+      damagePlayer(rand(5, 9));
+    } else if (Net.enabled && Net.connected) {
+      Net.send({ t: 'botHit', to: target.id, dmg: Math.round(rand(5, 9)) });
+    }
+  }
 }
 
 function damagePlayer(dmg) {
@@ -2207,6 +2349,18 @@ window.__GZ = {
   throwC4,
   detonateC4,
   throwSmoke,
+  get net() {
+    return {
+      enabled: Net.enabled,
+      connected: Net.connected,
+      joined: Net.joined,
+      host: Net.host,
+      id: Net.id,
+      players: Net.players.size,
+      proxies: Net.proxies.size,
+      remoteInRaid: [...Net.players.values()].filter((p) => p.inRaid).length
+    };
+  },
   get gadget() { return { c4: c4Count, smoke: smokeCount, charges: charges.length, smokes: smokes.length, zones: (world.smokeZones || []).length }; },
   get user() { return currentUser; },
   register(name, pass) {
