@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>灰区行动 · 3D 撤离射击 DEMO</title>
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+<div id="game"></div>
+
+<!-- ==================== 战斗 HUD ==================== -->
+<div id="hud" class="hidden">
+  <div id="ads-overlay"></div>
+  <div id="damage-flash"></div>
+
+  <div id="topbar">
+    <div id="clock-box" class="hud-card">
+      <div class="mini-label">行动剩余</div>
+      <div id="clock-value" class="mono">12:00</div>
+    </div>
+    <div id="extract-box" class="hud-card">
+      <div id="extract-arrow">▲</div>
+      <div>
+        <div class="mini-label">撤离点</div>
+        <div id="extract-dist" class="mono">0 m</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="crosshair">
+    <span class="ch ch-t"></span>
+    <span class="ch ch-b"></span>
+    <span class="ch ch-l"></span>
+    <span class="ch ch-r"></span>
+    <span class="ch-dot"></span>
+  </div>
+
+  <div id="hitmarker">
+    <span></span><span></span><span></span><span></span>
+  </div>
+
+  <div id="left-panel">
+    <div class="hud-card">
+      <div class="row"><span class="mini-label">生命值</span><span id="hp-number" class="mono">100</span></div>
+      <div class="bar hp"><i id="hp-bar"></i></div>
+    </div>
+    <div class="hud-card">
+      <div class="row"><span class="mini-label">携带物资</span><span id="carry-count" class="mono">0 件</span></div>
+      <div class="row"><span class="mini-label">估值</span><span id="carry-value" class="mono money">¥0</span></div>
+      <div class="tiny">TAB 背包 · 阵亡全部丢失</div>
+    </div>
+    <div class="hud-card">
+      <div class="row"><span class="mini-label">击杀</span><span id="kill-count" class="mono">0</span></div>
+    </div>
+    <div class="hud-card gadget-card">
+      <div class="row"><span class="kbd">G</span><span class="mini-label">C4 炸药</span><span id="c4-count" class="mono">2</span></div>
+      <div class="row"><span class="kbd">F</span><span class="mini-label">引爆 C4</span><span class="mono dim">—</span></div>
+      <div class="row"><span class="kbd">V</span><span class="mini-label">烟雾弹</span><span id="smoke-count" class="mono">2</span></div>
+    </div>
+  </div>
+
+  <div id="right-panel" class="hud-card">
+    <div class="weapon-name" id="weapon-name">M4A1 · 5.56×45</div>
+    <div id="ammo-line">
+      <span id="ammo-mag" class="mono">30</span>
+      <span class="sep">/</span>
+      <span id="ammo-reserve" class="mono">180</span>
+    </div>
+    <div id="reload-line" class="hidden">装填中</div>
+  </div>
+
+  <div id="center-bottom">
+    <div id="interact" class="hidden"><span class="key">E</span> 搜刮 <span id="interact-label">物资箱</span></div>
+    <div id="extract-panel" class="hidden">
+      <div class="ep-title">正在撤离 · 保持在区域内</div>
+      <div class="bar ep"><i id="ep-bar"></i></div>
+      <div class="tiny" id="ep-tip">0%</div>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+
+  <div id="inv" class="hidden">
+    <div class="inv-head"><span>背包</span><span id="inv-total" class="money">¥0</span></div>
+    <div id="inv-list"></div>
+    <div class="tiny">撤离成功可带回仓库 · 阵亡全部丢失</div>
+  </div>
+
+  <div id="map" class="hidden">
+    <div class="map-card">
+      <div class="map-head"><span>灰区 · 战术地图</span><span class="map-hint">M 关闭</span></div>
+      <canvas id="map-canvas" width="620" height="620"></canvas>
+      <div class="map-legend">
+        <span><i class="lg-me"></i>你</span>
+        <span><i class="lg-ex"></i>撤离点</span>
+        <span><i class="lg-bd"></i>建筑</span>
+        <span><i class="lg-cr"></i>未搜刮物资</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="pause" class="hidden">
+    <div class="pause-card">
+      <h3>行动暂停</h3>
+      <p>点击画面继续 · ESC 解除鼠标锁定</p>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 登录 / 注册 ==================== -->
+<div id="screen-login" class="screen">
+  <div class="login-card">
+    <div class="logo">灰区行动</div>
+    <div class="sub">GREY ZONE · 作战账号</div>
+    <label class="login-field">
+      <span class="mini-label">呼号</span>
+      <input id="login-user" type="text" maxlength="12" autocomplete="username" placeholder="2–12 个字符" />
+    </label>
+    <label class="login-field">
+      <span class="mini-label">密码</span>
+      <input id="login-pass" type="password" maxlength="24" autocomplete="current-password" placeholder="至少 4 位" />
+    </label>
+    <div id="login-msg" class="login-msg"></div>
+    <div class="login-actions">
+      <button id="btn-login" class="btn primary">登录</button>
+      <button id="btn-register" class="btn">注册新账号</button>
+    </div>
+    <div class="login-tip">
+      账号与存档保存在本机浏览器（localStorage），各账号的仓库 / 现金 / 武器互相独立。<br />
+      清理浏览器数据会一并清除存档。
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 大厅 / 仓库 ==================== -->
+<div id="screen-base" class="screen hidden">
+  <div class="base-wrap">
+    <header class="base-head">
+      <div class="logo">灰区行动</div>
+      <div class="sub">GREY ZONE · 3D 撤离射击 DEMO</div>
+      <div class="base-user">
+        <span class="mini-label">指挥官</span>
+        <span id="user-name" class="mono">—</span>
+        <button id="btn-admin" class="btn small hidden">账号管理</button>
+        <button id="btn-logout" class="btn small ghost">退出</button>
+      </div>
+    </header>
+
+    <div class="base-grid">
+      <section class="panel brief">
+        <h3>行动简报</h3>
+        <p class="brief-text">潜入灰区，击败人机夺取他们掉落的物资箱，抵达西南角的绿色撤离点带走战利品。<b class="danger">阵亡将丢失身上全部物资和手里的武器。</b></p>
+        <ul class="ctrl-list">
+          <li><b>W A S D</b><span>移动</span></li>
+          <li><b>Shift / Space</b><span>疾跑 / 跳跃</span></li>
+          <li><b>鼠标左键 / 右键</b><span>射击 / 开镜</span></li>
+          <li><b>Q</b><span>切换开镜（备用键）</span></li>
+          <li><b>R · E · TAB</b><span>换弹 · 搜刮 · 背包</span></li>
+          <li><b>M</b><span>战术地图</span></li>
+          <li><b>G · F · V</b><span>投掷 C4 · 引爆 · 烟雾弹</span></li>
+          <li><b>1 – 8</b><span>切换已拥有的武器</span></li>
+        </ul>
+        <div class="brief-stats" id="brief-stats"></div>
+        <div class="brief-note" id="brief-note"></div>
+      </section>
+
+      <section class="panel stash">
+        <div class="stash-head">
+          <h3>仓库 STASH</h3>
+          <div class="stash-total">
+            <span class="mini-label">总价值</span>
+            <span id="stash-total" class="money mono">¥0</span>
+          </div>
+        </div>
+        <div id="stash-list" class="stash-list"></div>
+        <div class="stash-foot" id="stash-foot"></div>
+      </section>
+    </div>
+
+    <section class="panel shop">
+      <div class="shop-head">
+        <h3>军械库 ARMORY</h3>
+        <div class="wallet"><span class="mini-label">现金</span><span id="wallet" class="money mono">¥0</span></div>
+      </div>
+      <div id="shop-list" class="shop-list"></div>
+      <div class="tiny" id="shop-tip">撤离成功按携带物资的 50% 结算现金</div>
+    </section>
+
+    <div class="base-actions">
+      <button id="btn-deploy" class="btn primary">部署到灰区</button>
+      <div class="tiny">
+        抵达撤离点并停留 6 秒即可撤离 · 行动时限 12 分钟<br />
+        用 Edge 时若出现「无效手势」黑框：设置 → 外观 → 关闭鼠标手势，或按 Q 开镜。
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 账号管理（管理员） ==================== -->
+<div id="screen-admin" class="screen hidden">
+  <div class="admin-wrap">
+    <header class="admin-head">
+      <div>
+        <div class="logo">账号管理</div>
+        <div class="sub">ADMIN · 本地账号数据库</div>
+      </div>
+      <button id="btn-admin-close" class="btn">返回大厅</button>
+    </header>
+
+    <section class="panel admin-create">
+      <h3>新建账号</h3>
+      <div class="admin-create-row">
+        <input id="admin-new-user" maxlength="12" placeholder="呼号（2–12 字符）" />
+        <input id="admin-new-pass" maxlength="24" placeholder="初始密码（至少 4 位）" />
+        <button id="btn-admin-create" class="btn primary">创建</button>
+        <span id="admin-msg" class="admin-msg"></span>
+      </div>
+    </section>
+
+    <div id="admin-list" class="admin-list"></div>
+    <div class="admin-foot" id="admin-foot"></div>
+  </div>
+</div>
+
+<!-- ==================== 结算 ==================== -->
+<div id="screen-result" class="screen hidden">
+  <div class="result-card" id="result-card"></div>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="js/util.js"></script>
+<script src="js/world.js"></script>
+<script src="js/bot.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
